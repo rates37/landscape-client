@@ -2395,13 +2395,16 @@ class RegistrationInfoTest(LandscapeTest):
         text = registration_info_text(self.config, False)
         self.assertIn(self.data_path, text)
 
-    def test_registered_exit_code(self):
+    @mock.patch(
+        "landscape.client.configuration.get_secure_id",
+        return_value="test",
+    )
+    def test_registered_exit_code(self, mock_get_id):
         """Returns exit code zero when client is registered"""
-        Identity.secure_id = "test"  # Simulate successful registration
         exception = self.assertRaises(
             SystemExit,
             main,
-            ["--is-registered", "--silent"],
+            ["--is-registered", "--silent", "--data-path", self.data_path],
             print=noop_print,
         )
         self.assertEqual(0, exception.code)
@@ -2411,7 +2414,7 @@ class RegistrationInfoTest(LandscapeTest):
         exception = self.assertRaises(
             SystemExit,
             main,
-            ["--is-registered", "--silent"],
+            ["--is-registered", "--silent", "--data-path", self.data_path],
             print=noop_print,
         )
         self.assertEqual(EXIT_NOT_REGISTERED, exception.code)
