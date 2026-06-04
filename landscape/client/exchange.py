@@ -8,7 +8,6 @@ from dataclasses import dataclass
 from pprint import pformat
 from typing import Any
 
-import pycurl
 
 from landscape import SERVER_API, VERSION
 from landscape.lib import bpickle
@@ -64,8 +63,6 @@ def exchange_messages(
     if exchange_token:
         headers["X-Exchange-Token"] = exchange_token.decode()
 
-    curl = pycurl.Curl()
-
     try:
         response_bytes = fetch(
             server_url,
@@ -73,7 +70,6 @@ def exchange_messages(
             data=data,
             headers=headers,
             cainfo=cainfo,
-            curl=curl,
         )
     except Exception:
         logging.exception(f"Error contacting the server at {server_url}.")

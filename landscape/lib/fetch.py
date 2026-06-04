@@ -1,6 +1,8 @@
-import io
 import os
+import ssl
 import sys
+import urllib.error
+import urllib.request
 from argparse import ArgumentParser
 from logging import warning
 
@@ -61,8 +63,8 @@ def fetch(
     @param data: Data to be sent to the server as the POST content.
     @param headers: Dictionary of header => value entries to be used on the
         request.
-    @param curl: A pycurl.Curl instance to use. If not provided, one will be
-        created.
+    @param curl: Deprecated. Previously a pycurl.Curl instance to reuse.
+        Ignored in the current implementation; pass None or omit it.
     @param cainfo: Path to the file with CA certificates.
     @param insecure: If true, perform curl using insecure option which will
         not attempt to verify authenticity of the peer's certificate. (Used
@@ -71,70 +73,61 @@ def fetch(
     @param user_agent: The user-agent to set in the request.
     @param proxy: The proxy url to use for the request.
     """
-    import pycurl
 
     if not isinstance(data, bytes):
         data = data.encode("utf-8")
-    output = io.BytesIO(data)
-    input = io.BytesIO()
-
-    if curl is None:
-        curl = pycurl.Curl()
-
-    curl.setopt(pycurl.URL, url.encode("ascii"))
-
-    if post:
-        curl.setopt(pycurl.POST, True)
-
-        if data:
-            curl.setopt(pycurl.POSTFIELDSIZE, len(data))
-            curl.setopt(pycurl.READFUNCTION, output.read)
-
-    if cainfo and url.startswith("https:"):
-        if not os.access(cainfo, os.R_OK):
-            warning(
-                "SSL certificate provided is not accessible by landscape "
-                + "client. Please place in directory that is readable such "
-                + "as '/etc/ssl/certs'",
-            )
-            # log error here
-        curl.setopt(pycurl.CAINFO, cainfo.encode("ascii"))
-
-    if headers:
-        curl.setopt(
-            pycurl.HTTPHEADER,
-            [f"{key}: {value}" for (key, value) in sorted(headers.items())],
-        )
 
     if insecure:
-        curl.setopt(pycurl.SSL_VERIFYPEER, False)
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = ssl.CERT_NONE
+    else:
+        if cainfo and url.startswith("https:"):
+            if not os.access(cainfo, os.R_OK):
+                warning(
+                    "SSL certificate provided is not accessible by landscape "
+                    + "client. Please place in directory that is readable such "
+                    + "as '/etc/ssl/certs'",
+                )
+        ctx = ssl.create_default_context(cafile=cainfo)
+        # verify_depth=100: GnuTLS hard-limits chains to 16 with no override
+        # via libcurl/pycurl; 
+        # OpenSSL defaults to 100 and exposes configurable option here.
+        ctx.verify_depth = 100
 
-    if follow:
-        curl.setopt(pycurl.FOLLOWLOCATION, 1)
-
+    req_headers = {k: v for k, v in sorted(headers.items())}
     if user_agent is not None:
-        curl.setopt(pycurl.USERAGENT, user_agent.encode("ascii"))
+        req_headers["User-Agent"] = user_agent
 
+    req = urllib.request.Request(
+        url,
+        data=data if (post and data) else None,
+        headers=req_headers,
+        method="POST" if post else "GET",
+    )
+
+    handlers = [urllib.request.HTTPSHandler(context=ctx)]
+    if not follow:
+        class _NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, hdrs, newurl):
+                return None
+        handlers.append(_NoRedirect())
     if proxy is not None:
-        curl.setopt(pycurl.PROXY, proxy.encode("ascii"))
-
-    curl.setopt(pycurl.MAXREDIRS, 5)
-    curl.setopt(pycurl.CONNECTTIMEOUT, connect_timeout)
-    curl.setopt(pycurl.LOW_SPEED_LIMIT, 1)
-    curl.setopt(pycurl.LOW_SPEED_TIME, total_timeout)
-    curl.setopt(pycurl.NOSIGNAL, 1)
-    curl.setopt(pycurl.WRITEFUNCTION, input.write)
-    curl.setopt(pycurl.DNS_CACHE_TIMEOUT, 0)
-    curl.setopt(pycurl.ENCODING, b"gzip,deflate")
+        handlers.append(
+            urllib.request.ProxyHandler({"http": proxy, "https": proxy})
+        )
 
     try:
-        curl.perform()
-    except pycurl.error as e:
-        raise PyCurlError(e.args[0], e.args[1])
+        response = urllib.request.build_opener(*handlers).open(
+            req, timeout=connect_timeout
+        )
+        body = response.read()
+        http_code = response.status
+    except urllib.error.HTTPError as e:
+        raise HTTPCodeError(e.code, e.read())
+    except (ssl.SSLError, OSError) as e:
+        raise PyCurlError(0, str(e))
 
-    body = input.getvalue()
-
-    http_code = curl.getinfo(pycurl.HTTP_CODE)
     if http_code != 200:
         raise HTTPCodeError(http_code, body)
 
